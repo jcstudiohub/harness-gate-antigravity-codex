@@ -122,7 +122,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--docs-brief",
         default=None,
-        help="Path to <SCRATCH>/docs_brief_r<round>.md (required when --round >= 2 unless --trivial-fix-reason is set).",
+        help="Path to <SCRATCH>/docs_brief_r<round>.md assembled via docs_brief_gate.py (required when --round >= 2 unless --trivial-fix-reason is set).",
+    )
+    parser.add_argument(
+        "--prev-review-json",
+        action="append",
+        default=[],
+        help="Previous round review JSON path(s) to verify against the Docs-First receipt SHA-256.",
     )
     parser.add_argument(
         "--trivial-fix-reason",
@@ -148,6 +154,7 @@ def main() -> int:
         args.docs_brief,
         args.trivial_fix_reason,
         repo_path,
+        prev_review_jsons=args.prev_review_json or None,
     )
     if gate_rc != 0:
         if gate_err:
@@ -296,6 +303,7 @@ def main() -> int:
         "round": args.round,
         "max_rounds": args.max_rounds,
         "docs_brief": resolved_brief,
+        "docs_brief_receipt_verified": bool(resolved_brief),
         "trivial_fix_reason": trivial_reason,
         "human_override": bool(args.human_override),
         "elapsed_sec": elapsed,

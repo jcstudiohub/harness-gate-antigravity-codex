@@ -10,8 +10,10 @@ JSON Schema validation.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,101 @@ def assert_path_outside_repo(path: Path, repo_path: Path, label: str) -> None:
         raise ValueError(
             f"{label} must be outside the target repository ({repo_path}): {path}"
         )
+
+
+def compute_repo_slug(repo_path: Path) -> str:
+    """Return a collision-resistant, OS-aware repository slug (<basename>_<sha8>)."""
+    resolved = repo_path.resolve()
+    raw = resolved.name.lower()
+    slug = re.sub(r"[^a-z0-9_-]+", "_", raw).strip("_") or "repo"
+    resolved_key = str(resolved).lower() if os.name == "nt" else str(resolved)
+    digest = hashlib.sha256(resolved_key.encode("utf-8")).hexdigest()[:8]
+    return f"{slug}_{digest}"
+
+
+def compute_files_sha256(paths: list[Path]) -> str:
+    """Compute a deterministic SHA-256 over a sorted set of file contents."""
+    hasher = hashlib.sha256()
+    normalized = sorted(
+        ((p.resolve().name, p.resolve()) for p in paths),
+        key=lambda item: (item[0], str(item[1])),
+    )
+    for name, path in normalized:
+        raw = path.read_bytes()
+        hasher.update(f"{len(name)}:{name}:{len(raw)}:".encode("utf-8"))
+        hasher.update(raw)
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def verify_docs_brief_receipt(
+    brief_path: Path,
+    prev_review_paths: list[Path] | None = None,
+) -> tuple[bool, dict[str, Any] | None, str]:
+    """Verify a Docs-First brief against its sibling ``.receipt.json`` SHA-256."""
+    if not brief_path.is_file():
+        return False, None, f"--docs-brief file not found: {brief_path}"
+    receipt_path = brief_path.with_suffix(".receipt.json")
+    if not receipt_path.is_file():
+        return (
+            False,
+            None,
+            f"missing Docs-First receipt ({receipt_path}); generate the brief with "
+            "`docs_brief_gate.py plan` -> research subagents -> `docs_brief_gate.py assemble`",
+        )
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, None, f"invalid receipt JSON ({receipt_path}): {exc}"
+    if not isinstance(receipt, dict):
+        return False, None, f"receipt must be a JSON object ({receipt_path})"
+
+    try:
+        live_sha = hashlib.sha256(brief_path.read_bytes()).hexdigest()
+    except OSError as exc:
+        return False, None, f"could not read --docs-brief ({brief_path}): {exc}"
+
+    if receipt.get("docs_brief_sha256") != live_sha:
+        return (
+            False,
+            None,
+            f"--docs-brief SHA-256 mismatch against {receipt_path} (file was modified after assemble)",
+        )
+
+    batch_count = receipt.get("batch_count")
+    verified_batches = receipt.get("verified_batches")
+    subagent_ids = receipt.get("subagent_ids")
+    finding_ids = receipt.get("finding_ids")
+
+    if (
+        type(batch_count) is not int
+        or type(verified_batches) is not int
+        or batch_count < 1
+        or verified_batches != batch_count
+    ):
+        return False, None, f"invalid batch verification counts in {receipt_path}"
+    if (
+        not isinstance(subagent_ids, list)
+        or len(subagent_ids) != batch_count
+        or len({str(s) for s in subagent_ids if isinstance(s, str) and s.strip()}) != batch_count
+    ):
+        return False, None, f"subagent_ids in {receipt_path} are missing or not distinct"
+    if not isinstance(finding_ids, list) or len(finding_ids) < 1:
+        return False, None, f"finding_ids in {receipt_path} must be non-empty"
+
+    if prev_review_paths:
+        for rp in prev_review_paths:
+            if not rp.is_file():
+                return False, None, f"--prev-review-json file not found: {rp}"
+        expected_prev_sha = compute_files_sha256(prev_review_paths)
+        if receipt.get("prev_review_sha256") != expected_prev_sha:
+            return (
+                False,
+                None,
+                f"prev_review_sha256 mismatch in {receipt_path} (brief was built for a different review report)",
+            )
+
+    return True, receipt, ""
 
 
 def _run_git(
@@ -247,6 +344,7 @@ def validate_remediation_gates(
     docs_brief: str | None,
     trivial_fix_reason: str | None,
     repo_path: Path,
+    prev_review_jsons: list[str] | None = None,
 ) -> tuple[int, str | None, str | None, str]:
     """Validate round-cap and Docs-First remediation gates.
 
@@ -269,6 +367,7 @@ def validate_remediation_gates(
             f"--human-override.",
         )
 
+    prev_paths = [Path(p).resolve() for p in (prev_review_jsons or []) if p and p.strip()]
     resolved_brief: str | None = None
     if docs_brief is not None and docs_brief.strip():
         brief_path = Path(docs_brief).resolve()
@@ -280,36 +379,18 @@ def validate_remediation_gates(
                 "ERROR [DOCS-FIRST GATE]: --docs-brief must live outside the target "
                 f"repository (e.g. <SCRATCH>/docs_brief_r<round>.md), got: {brief_path}",
             )
-        try:
-            if brief_path.is_file():
-                content = brief_path.read_text(encoding="utf-8", errors="replace")
-                if len(content.strip()) >= _MIN_DOCS_BRIEF_CHARS:
-                    resolved_brief = str(brief_path)
-                elif round_num >= 2:
-                    return (
-                        7,
-                        None,
-                        None,
-                        "ERROR [DOCS-FIRST GATE]: --docs-brief is missing or too short "
-                        f"(< {_MIN_DOCS_BRIEF_CHARS} chars): {brief_path}",
-                    )
-            elif round_num >= 2:
-                return (
-                    7,
-                    None,
-                    None,
-                    "ERROR [DOCS-FIRST GATE]: --docs-brief is missing or too short "
-                    f"(< {_MIN_DOCS_BRIEF_CHARS} chars): {brief_path}",
-                )
-        except OSError as exc:
-            if round_num >= 2:
-                return (
-                    7,
-                    None,
-                    None,
-                    f"ERROR [DOCS-FIRST GATE]: could not read --docs-brief "
-                    f"{brief_path}: {exc}",
-                )
+        ok_rcpt, _, rcpt_err = verify_docs_brief_receipt(
+            brief_path, prev_paths if prev_paths else None
+        )
+        if ok_rcpt:
+            resolved_brief = str(brief_path)
+        elif round_num >= 2:
+            return (
+                7,
+                None,
+                None,
+                f"ERROR [DOCS-FIRST GATE]: {rcpt_err}",
+            )
 
     normalized_reason = (trivial_fix_reason or "").strip() or None
     if round_num >= 2 and not resolved_brief:
@@ -319,7 +400,7 @@ def validate_remediation_gates(
                 None,
                 None,
                 "ERROR [DOCS-FIRST GATE]: --round >= 2 requires --docs-brief "
-                f"(<SCRATCH>/docs_brief_r<round>.md, >= {_MIN_DOCS_BRIEF_CHARS} chars, "
+                "(assembled via `docs_brief_gate.py assemble` with valid .receipt.json, "
                 f"outside repo) OR --trivial-fix-reason (>= {_MIN_TRIVIAL_REASON_CHARS} "
                 "chars) for a <= 2 line fix in 1 file.",
             )
