@@ -18,7 +18,7 @@ flowchart LR
     G["2. GUARD<br/>Python Local (Zero IA)<br/>Testes + Anti-tampering + Lacre SHA-256"]
     R["3. REVIEW<br/>Codex CLI (Somente Leitura)<br/>Contexto zerado + QA visual browser"]
     S["4. SCORE<br/>Python Local (Zero IA)<br/>Boletim 0/1 + GO/NO-GO + Histórico JSONL"]
-    H["GATE HUMANO<br/>Teto absoluto de 2 rodadas (exit 6)<br/>Docs-First obrigatório na R2+ (exit 7)"]
+    H["GATE HUMANO<br/>Teto absoluto de 2 rodadas (exit 6)<br/>Docs-First + Recibo SHA-256 na R2+ (exit 7)"]
 
     L --> G --> R --> S
     S -->|"Catraca: 1º teste no Guard • 2º recorrente (>=2 runs) melhora Learn"| L
@@ -27,19 +27,22 @@ flowchart LR
 
 ---
 
-## Principais Recursos
+## Principais Recursos (`v1.1`)
 
 * **100% Global e Portável:** instale uma única vez em `~/.gemini/config/skills/harness-gate/` e use em qualquer repositório (zero acoplamento).
 * **Duas velocidades (`quick` e `deep`):**
   * `quick`: uso diário e pré-commit (`Guard` determinístico + 1 chamada Codex CLI + `Score` binário `0/1`).
   * `deep`: marcos, mudanças multi-módulo ou pré-deploy (`Guard` completo com `--require-tests` + fatias ortogonais isoladas + Juiz Consolidador em 4 baldes fechados + `Score` longitudinal).
-* **Travas mecânicas reais (`scripts/gate_common.py`):**
+* **Blindagem mecânica do `Docs-First` (`scripts/docs_brief_gate.py` — novo na `v1.1`):**
+  * **`plan`:** divide automaticamente os achados do Codex por arquivo/pasta em lotes (`<= 4` achados), injeta o mandato de **Auditor Crítico de Soluções** (`KEEP_SUGGESTED` vs `REPLACE_WITH_STRUCTURAL`) em cada `batch_k_prompt.md` e acende `[SPIRAL ALERT]` automático para arquivos reincidentes (`recurring_files`).
+  * **`assemble`:** audita cobertura 100% dos achados, URLs reais (rejeitando placeholders), vereditos estruturados e `tool_calls` reais no `transcript.jsonl` (`search_web` ou MCPs oficiais de docs, zero escrita, modo portátil `--transcript-mode auto|strict|off`), emitindo `<SCRATCH>/docs_brief_r<N>.receipt.json` com SHA-256.
+* **Travas mecânicas compartilhadas (`scripts/gate_common.py`):**
   * `exit 0` — `GO` (aprovado);
   * `exit 1` — `NO-GO` (falha de `Guard` ou bloqueadores `P0`/`P1`);
   * `exit 2` — argumento/caminho inválido (ex.: `--out`, `--docs-brief` ou `--history-dir` dentro do repositório);
   * `exit 5` — resposta do Codex fora do JSON Schema local;
   * `exit 6` — **teto absoluto de 2 rodadas** atingido sem `--human-override` (força *Human Gate*);
-  * `exit 7` — **trava `Docs-First`** na Rodada 2+ sem `--docs-brief` externo válido (`>= 80` chars) ou `--trivial-fix-reason` estrito (`>= 12` chars e diff real `<= 2` linhas em 1 arquivo).
+  * `exit 7` — **trava `Docs-First`** na Rodada 2+ sem `.receipt.json` SHA-256 íntegro (bloqueia brief escrito na mão, adulterado em 1 byte ou incompatível com `--prev-review-json`) nem `--trivial-fix-reason` estrito (`>= 12` chars e diff real `<= 2` linhas em 1 arquivo).
 * **Anti-*tampering* determinístico (`score_gate.py guard`):** detecta deleção de testes (`+++ /dev/null`), `skip`, `assert True`, arquivos de teste não rastreados com atalhos, alteração de arquivos protegidos, módulos acima do limite e gera lacre `working_tree_sha256` validado no `Score`.
 * **Avaliação de agentes de IA (`--agent-eval-*` + `--require-agent-eval`):** pontuação binária `0/1` para os 4 padrões oficiais do Google (*tool use*, *trajectory*, *multi-turn*, *handoff*).
 
@@ -94,7 +97,7 @@ No chat do Antigravity, dentro de qualquer projeto:
 * **[Cartilha Prática Completa (`docs/cartilha_harness_gate.md`)](./docs/cartilha_harness_gate.md)** — explicação em linguagem acessível + referência técnica fiel + caso prático completo passo a passo (ideal para não-técnicos e equipes).
 * **[`AGENTS.example.md`](./AGENTS.example.md)** — modelo enxuto pronto para copiar para qualquer projeto.
 * **[`harness-gate/SKILL.md`](./harness-gate/SKILL.md)** — especificação completa da skill global.
-* **[`harness-gate/scripts/`](./harness-gate/scripts/)** — `gate_common.py`, `run_codex_review.py` e `score_gate.py`.
+* **[`harness-gate/scripts/`](./harness-gate/scripts/)** — `docs_brief_gate.py`, `gate_common.py`, `run_codex_review.py` e `score_gate.py`.
 * **[`harness-gate/schemas/`](./harness-gate/schemas/)** — `quick_review.schema.json`, `slice_egdp.schema.json` e `verdict_policy.schema.json`.
 
 ---
