@@ -128,7 +128,12 @@ def parse_args() -> argparse.Namespace:
         "--prev-review-json",
         action="append",
         default=[],
-        help="Previous round review JSON path(s) to verify against the Docs-First receipt SHA-256.",
+        help="Previous round review JSON path(s) to verify against the Docs-First receipt SHA-256 (required on --round >= 2).",
+    )
+    parser.add_argument(
+        "--allow-unverified-transcript",
+        action="store_true",
+        help="Portability escape hatch for non-Antigravity runners without local transcript.jsonl.",
     )
     parser.add_argument(
         "--trivial-fix-reason",
@@ -155,6 +160,7 @@ def main() -> int:
         args.trivial_fix_reason,
         repo_path,
         prev_review_jsons=args.prev_review_json or None,
+        allow_unverified_transcript=bool(args.allow_unverified_transcript),
     )
     if gate_rc != 0:
         if gate_err:
