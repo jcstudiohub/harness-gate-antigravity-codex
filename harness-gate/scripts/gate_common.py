@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Shared stdlib-only validators and helpers for harness-gate scripts.
 
-Single source of truth imported by both ``run_codex_review.py`` and
-``score_gate.py`` to eliminate drift in path-containment checks,
-working-tree fingerprinting, remediation/Docs-First gating, and strict
-JSON Schema validation.
+Single source of truth imported by ``docs_brief_gate.py``,
+``remediation_lock_hook.py``, ``run_codex_review.py``, and ``score_gate.py``
+to eliminate drift in path-containment checks, working-tree fingerprinting,
+finding extraction, remediation lock state, Docs-First receipt verification,
+and strict JSON Schema validation.
 """
 
 from __future__ import annotations
@@ -15,10 +16,18 @@ import math
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
 HARD_MAX_ROUNDS = 2
+HARD_MAX_PER_BATCH = 4
+
+LOCK_STATE_LOCKED = "LOCKED_AWAITING_DOCS_FIRST"
+LOCK_STATE_VERIFIED = "RESEARCH_VERIFIED"
+LOCK_STATE_TRIVIAL = "UNLOCKED_TRIVIAL"
+LOCK_STATE_HUMAN = "UNLOCKED_HUMAN"
+
 _MIN_DOCS_BRIEF_CHARS = 80
 _MIN_TRIVIAL_REASON_CHARS = 12
 _GIT_TIMEOUT_SECONDS = 60
@@ -71,9 +80,180 @@ def compute_files_sha256(paths: list[Path]) -> str:
     return hasher.hexdigest()
 
 
+def extract_review_findings(
+    review_paths: list[Path], scope: str = "all"
+) -> list[dict[str, Any]]:
+    """Extract normalized findings from 1+ Codex review JSONs (quick/deep/slice)."""
+    extracted: list[dict[str, Any]] = []
+    q_idx = 0
+    s_idx = 0
+    d_idx = 0
+
+    for rp in review_paths:
+        data = json.loads(rp.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"Review JSON must be an object: {rp}")
+
+        # Deep verdict format
+        if "blocker_in_scope" in data and "advisory_p2" in data:
+            if scope in ("blockers", "all"):
+                for item in data.get("blocker_in_scope") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    d_idx += 1
+                    fid = str(item.get("id") or f"D-BLK-{d_idx:03d}").strip()
+                    extracted.append(
+                        {
+                            "id": fid,
+                            "severity": str(item.get("severity", "P1")),
+                            "file_path": str(item.get("file_path", "")).replace("\\", "/"),
+                            "line_range": str(item.get("line_range", "")),
+                            "evidence": str(item.get("evidence", "")),
+                            "summary": str(item.get("summary", "")),
+                            "suggested_fix": str(item.get("suggested_fix", "")),
+                            "source_review": rp.name,
+                        }
+                    )
+            if scope in ("p2", "all"):
+                for item in data.get("advisory_p2") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    d_idx += 1
+                    fid = str(item.get("id") or f"D-P2-{d_idx:03d}").strip()
+                    extracted.append(
+                        {
+                            "id": fid,
+                            "severity": "P2",
+                            "file_path": str(item.get("file_path", "")).replace("\\", "/"),
+                            "line_range": str(item.get("line_range", "")),
+                            "evidence": str(item.get("evidence", "")),
+                            "summary": str(item.get("summary", "")),
+                            "suggested_fix": str(item.get("suggested_fix", "")),
+                            "source_review": rp.name,
+                        }
+                    )
+            continue
+
+        # Quick review or Slice EGDP format
+        if "findings" in data and isinstance(data.get("findings"), list):
+            is_slice = "slice_name" in data
+            for item in data["findings"]:
+                if not isinstance(item, dict):
+                    continue
+                sev = str(item.get("severity", "P2"))
+                conf_raw = item.get("confidence", 0.0)
+                conf = (
+                    float(conf_raw)
+                    if isinstance(conf_raw, (int, float))
+                    and not isinstance(conf_raw, bool)
+                    else 0.0
+                )
+                is_blocker = sev in ("P0", "P1") and conf >= 0.70
+                is_p2 = sev == "P2"
+                if scope == "blockers" and not is_blocker:
+                    continue
+                if scope == "p2" and not is_p2:
+                    continue
+                if scope == "all" and not (is_blocker or is_p2):
+                    continue
+                if is_slice:
+                    s_idx += 1
+                    fid = str(item.get("id") or f"S-{s_idx:03d}").strip()
+                else:
+                    q_idx += 1
+                    fid = str(item.get("id") or f"Q-{q_idx:03d}").strip()
+                extracted.append(
+                    {
+                        "id": fid,
+                        "severity": sev,
+                        "file_path": str(item.get("file_path", "")).replace("\\", "/"),
+                        "line_range": str(item.get("line_range", "")),
+                        "evidence": str(item.get("evidence", "")),
+                        "summary": str(item.get("summary", "")),
+                        "suggested_fix": str(item.get("suggested_fix", "")),
+                        "source_review": rp.name,
+                    }
+                )
+            continue
+
+        raise ValueError(f"Unrecognized review JSON format: {rp}")
+
+    seen_ids: set[str] = set()
+    for item in extracted:
+        base_id = item["id"]
+        candidate = base_id
+        suffix = 2
+        while candidate in seen_ids:
+            candidate = f"{base_id}_{suffix}"
+            suffix += 1
+        item["id"] = candidate
+        seen_ids.add(candidate)
+
+    return extracted
+
+
+def default_locks_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "locks"
+
+
+def get_lock_path(repo_path: Path, locks_dir: Path | None = None) -> Path:
+    base = locks_dir.resolve() if locks_dir is not None else default_locks_dir()
+    return base / f"{compute_repo_slug(repo_path)}.lock.json"
+
+
+def read_repo_lock(
+    repo_path: Path, locks_dir: Path | None = None
+) -> dict[str, Any] | None:
+    lock_path = get_lock_path(repo_path, locks_dir)
+    if not lock_path.is_file():
+        return None
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def write_repo_lock(
+    repo_path: Path, payload: dict[str, Any], locks_dir: Path | None = None
+) -> Path:
+    lock_path = get_lock_path(repo_path, locks_dir)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".lock_", suffix=".tmp", dir=str(lock_path.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(serialized)
+        os.replace(str(tmp_path), str(lock_path))
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return lock_path
+
+
+def clear_repo_lock(repo_path: Path, locks_dir: Path | None = None) -> bool:
+    lock_path = get_lock_path(repo_path, locks_dir)
+    if not lock_path.exists():
+        return False
+    try:
+        lock_path.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def verify_docs_brief_receipt(
     brief_path: Path,
     prev_review_paths: list[Path] | None = None,
+    *,
+    require_prev_review: bool = True,
+    require_transcript_verified: bool = True,
 ) -> tuple[bool, dict[str, Any] | None, str]:
     """Verify a Docs-First brief against its sibling ``.receipt.json`` SHA-256."""
     if not brief_path.is_file():
@@ -84,7 +264,8 @@ def verify_docs_brief_receipt(
             False,
             None,
             f"missing Docs-First receipt ({receipt_path}); generate the brief with "
-            "`docs_brief_gate.py plan` -> research subagents -> `docs_brief_gate.py assemble`",
+            "`docs_first_workflow.py` (run_workflow) or `docs_brief_gate.py plan` -> "
+            "research subagents -> `docs_brief_gate.py assemble`",
         )
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -126,6 +307,59 @@ def verify_docs_brief_receipt(
     if not isinstance(finding_ids, list) or len(finding_ids) < 1:
         return False, None, f"finding_ids in {receipt_path} must be non-empty"
 
+    max_per_batch = receipt.get("max_per_batch")
+    if (
+        type(max_per_batch) is not int
+        or max_per_batch < 1
+        or max_per_batch > HARD_MAX_PER_BATCH
+    ):
+        return (
+            False,
+            None,
+            f"invalid max_per_batch ({max_per_batch!r}) in {receipt_path}; must be 1..{HARD_MAX_PER_BATCH}",
+        )
+
+    batch_sizes = receipt.get("batch_sizes")
+    if batch_sizes is not None:
+        if not isinstance(batch_sizes, list) or len(batch_sizes) != batch_count:
+            return False, None, f"invalid batch_sizes in {receipt_path}"
+        for sz in batch_sizes:
+            if type(sz) is not int or sz < 1 or sz > HARD_MAX_PER_BATCH:
+                return (
+                    False,
+                    None,
+                    f"batch size {sz!r} in {receipt_path} exceeds hard cap ({HARD_MAX_PER_BATCH})",
+                )
+
+    if receipt.get("retroactive_edit_detected") is True:
+        return (
+            False,
+            None,
+            f"retroactive edit detected in {receipt_path} (repository was modified before Docs-First completed)",
+        )
+
+    if require_transcript_verified:
+        if receipt.get("transcript_verified") is not True:
+            return (
+                False,
+                None,
+                f"transcript_verified is not true in {receipt_path}; run assemble with "
+                "`--transcript-mode strict` (or pass `--allow-unverified-transcript` outside Antigravity)",
+            )
+        if receipt.get("url_grounding_verified") is not True:
+            return (
+                False,
+                None,
+                f"url_grounding_verified is not true in {receipt_path}; every cited URL must be grounded in subagent tool outputs",
+            )
+
+    if require_prev_review and not prev_review_paths:
+        return (
+            False,
+            None,
+            "--prev-review-json is required on --round >= 2 to verify receipt provenance and blocker coverage",
+        )
+
     if prev_review_paths:
         for rp in prev_review_paths:
             if not rp.is_file():
@@ -136,6 +370,19 @@ def verify_docs_brief_receipt(
                 False,
                 None,
                 f"prev_review_sha256 mismatch in {receipt_path} (brief was built for a different review report)",
+            )
+        try:
+            expected_blockers = extract_review_findings(prev_review_paths, "blockers")
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            return False, None, f"failed to extract blockers from --prev-review-json: {exc}"
+        expected_blocker_ids = {f["id"] for f in expected_blockers}
+        covered_ids = {str(fid) for fid in finding_ids}
+        missing_blockers = sorted(expected_blocker_ids - covered_ids)
+        if missing_blockers:
+            return (
+                False,
+                None,
+                f"receipt {receipt_path} omits P0/P1 blocker(s) from --prev-review-json: {missing_blockers}",
             )
 
     return True, receipt, ""
@@ -345,6 +592,7 @@ def validate_remediation_gates(
     trivial_fix_reason: str | None,
     repo_path: Path,
     prev_review_jsons: list[str] | None = None,
+    allow_unverified_transcript: bool = False,
 ) -> tuple[int, str | None, str | None, str]:
     """Validate round-cap and Docs-First remediation gates.
 
@@ -380,7 +628,10 @@ def validate_remediation_gates(
                 f"repository (e.g. <SCRATCH>/docs_brief_r<round>.md), got: {brief_path}",
             )
         ok_rcpt, _, rcpt_err = verify_docs_brief_receipt(
-            brief_path, prev_paths if prev_paths else None
+            brief_path,
+            prev_paths if prev_paths else None,
+            require_prev_review=(round_num >= 2),
+            require_transcript_verified=(not allow_unverified_transcript),
         )
         if ok_rcpt:
             resolved_brief = str(brief_path)
@@ -399,9 +650,9 @@ def validate_remediation_gates(
                 7,
                 None,
                 None,
-                "ERROR [DOCS-FIRST GATE]: --round >= 2 requires --docs-brief "
-                "(assembled via `docs_brief_gate.py assemble` with valid .receipt.json, "
-                f"outside repo) OR --trivial-fix-reason (>= {_MIN_TRIVIAL_REASON_CHARS} "
+                "ERROR [DOCS-FIRST GATE]: --round >= 2 requires --docs-brief + --prev-review-json "
+                "(assembled via `docs_first_workflow.py` or `docs_brief_gate.py assemble` with valid "
+                f".receipt.json, outside repo) OR --trivial-fix-reason (>= {_MIN_TRIVIAL_REASON_CHARS} "
                 "chars) for a <= 2 line fix in 1 file.",
             )
         if not repo_path.is_dir():
