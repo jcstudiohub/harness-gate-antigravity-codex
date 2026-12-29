@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HarnessGateSliceEGDP",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "slice_name",
+    "files_reviewed",
+    "findings",
+    "boundary_risks",
+    "clean_slice_note"
+  ],
+  "properties": {
+    "slice_name": {
+      "type": "string"
+    },
+    "files_reviewed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "findings": {
+      "type": "array",
+      "description": "Verified issues only with EGDP evidence-first ordering. Empty array [] is valid when no defect is proven.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "file_path",
+          "line_range",
+          "evidence",
+          "category",
+          "severity",
+          "confidence",
+          "summary",
+          "suggested_fix"
+        ],
+        "properties": {
+          "file_path": {
+            "type": "string"
+          },
+          "line_range": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Literal code snippet and execution path proving the defect BEFORE severity."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "bug",
+              "regression",
+              "security",
+              "cost_quota",
+              "concurrency",
+              "contract_mismatch",
+              "test_integrity",
+              "architecture",
+              "agent_eval"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "P0",
+              "P1",
+              "P2"
+            ]
+          },
+          "confidence": {
+            "type": "number"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "suggested_fix": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "boundary_risks": {
+      "type": "array",
+      "description": "Cross-module contracts, shared files, state keys, or signatures for the Consolidator to verify.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "clean_slice_note": {
+      "type": "string",
+      "description": "Brief factual note confirming clean inspection when findings is empty, or summary of slice focus."
+    }
+  }
+}

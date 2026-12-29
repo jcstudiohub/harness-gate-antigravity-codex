@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HarnessGateVerdictPolicy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verification_summary",
+    "boundary_checks",
+    "blocker_in_scope",
+    "deferred_out_of_scope",
+    "waived_in_scope",
+    "advisory_p2",
+    "rejected_false_positives",
+    "recommended_verdict",
+    "learn_proposals"
+  ],
+  "properties": {
+    "verification_summary": {
+      "type": "string"
+    },
+    "boundary_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "boundary",
+          "status",
+          "evidence"
+        ],
+        "properties": {
+          "boundary": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail",
+              "warn"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "blocker_in_scope": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "file_path",
+          "line_range",
+          "evidence",
+          "category",
+          "severity",
+          "confidence",
+          "summary",
+          "suggested_fix",
+          "ratchet_test_spec"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "line_range": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "P0",
+              "P1"
+            ]
+          },
+          "confidence": {
+            "type": "number"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "suggested_fix": {
+            "type": "string"
+          },
+          "ratchet_test_spec": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "deferred_out_of_scope": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "file_path",
+          "line_range",
+          "evidence",
+          "severity",
+          "summary",
+          "matched_non_goal",
+          "target_phase",
+          "reopen_trigger"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "line_range": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "P0",
+              "P1",
+              "P2"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "matched_non_goal": {
+            "type": "string"
+          },
+          "target_phase": {
+            "type": "string"
+          },
+          "reopen_trigger": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "waived_in_scope": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "file_path",
+          "line_range",
+          "evidence",
+          "severity",
+          "summary",
+          "waiver_id",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "line_range": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "P0",
+              "P1",
+              "P2"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "waiver_id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "advisory_p2": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "file_path",
+          "line_range",
+          "evidence",
+          "category",
+          "summary",
+          "suggested_fix"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "line_range": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "suggested_fix": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "rejected_false_positives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "file_path",
+          "line_range",
+          "claimed_issue",
+          "rejection_reason"
+        ],
+        "properties": {
+          "file_path": {
+            "type": "string"
+          },
+          "line_range": {
+            "type": "string"
+          },
+          "claimed_issue": {
+            "type": "string"
+          },
+          "rejection_reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "recommended_verdict": {
+      "type": "string",
+      "enum": [
+        "GO",
+        "NO-GO"
+      ]
+    },
+    "learn_proposals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "priority_order",
+          "target",
+          "proposal"
+        ],
+        "properties": {
+          "priority_order": {
+            "type": "string",
+            "enum": [
+              "1_guard_gate",
+              "2_rule_or_skill"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "proposal": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

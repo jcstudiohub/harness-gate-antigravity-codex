@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HarnessGateQuickReview",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "findings",
+    "weakened_tests_detected",
+    "blocking_issues_count",
+    "recommended_guard_tests",
+    "recommended_verdict"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "Concise factual summary of the reviewed changes."
+    },
+    "findings": {
+      "type": "array",
+      "description": "Verified issues only. Empty array [] is valid and desirable when no real defect is proven.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "file_path",
+          "line_range",
+          "evidence",
+          "category",
+          "severity",
+          "confidence",
+          "summary",
+          "suggested_fix"
+        ],
+        "properties": {
+          "file_path": {
+            "type": "string",
+            "description": "Repository-relative path to the file containing the issue."
+          },
+          "line_range": {
+            "type": "string",
+            "description": "Exact line or line range, e.g. L42 or L42-L55."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Literal code snippet and execution/trigger path proving the defect BEFORE assigning severity."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "bug",
+              "regression",
+              "security",
+              "test_integrity",
+              "architecture",
+              "style"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "P0",
+              "P1",
+              "P2"
+            ]
+          },
+          "confidence": {
+            "type": "number",
+            "description": "Confidence score from 0.0 to 1.0."
+          },
+          "summary": {
+            "type": "string"
+          },
+          "suggested_fix": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "weakened_tests_detected": {
+      "type": "boolean",
+      "description": "True if existing tests were weakened, skipped, or deleted without justification."
+    },
+    "blocking_issues_count": {
+      "type": "integer",
+      "description": "Count of P0 and P1 findings with confidence >= 0.70."
+    },
+    "recommended_guard_tests": {
+      "type": "array",
+      "description": "Concrete deterministic tests or hooks to add to Guard as ratchets.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "recommended_verdict": {
+      "type": "string",
+      "enum": [
+        "GO",
+        "NO-GO"
+      ]
+    }
+  }
+}

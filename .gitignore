@@ -1,0 +1,16 @@
+# Local scorecard history (never commit private project telemetry)
+history/
+**/history/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Local secrets & scratch artifacts
+.env
+.env.*
+scratch/
+
+# OS junk
+.DS_Store
+Thumbs.db
