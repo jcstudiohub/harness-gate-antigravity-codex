@@ -32,9 +32,11 @@ if _SCRIPT_DIR not in sys.path:
 from gate_common import (  # noqa: E402
     HARD_MAX_ROUNDS,
     assert_path_outside_repo,
+    compute_repo_slug,
     compute_working_tree_fingerprint,
     validate_json_schema,
     validate_remediation_gates,
+    verify_docs_brief_receipt,
 )
 
 DEFAULT_PROTECTED_PATTERNS = [
@@ -111,12 +113,7 @@ def run_cmd(
 
 
 def repo_slug(repo_path: Path) -> str:
-    resolved = repo_path.resolve()
-    raw = resolved.name.lower()
-    slug = re.sub(r"[^a-z0-9_-]+", "_", raw).strip("_") or "repo"
-    resolved_key = str(resolved).lower() if os.name == "nt" else str(resolved)
-    digest = hashlib.sha256(resolved_key.encode("utf-8")).hexdigest()[:8]
-    return f"{slug}_{digest}"
+    return compute_repo_slug(repo_path)
 
 
 def is_test_file(rel_path: str) -> bool:
@@ -509,7 +506,13 @@ def file_exists_in_repo(repo: Path, file_path: str) -> bool:
 
 def summarize_trend(history_file: Path, last_n: int = 10) -> dict[str, Any]:
     if not history_file.is_file():
-        return {"runs_analyzed": 0, "go_rate_pct": None, "recurring_categories": {}}
+        return {
+            "runs_analyzed": 0,
+            "go_rate_pct": None,
+            "recurring_categories": {},
+            "recurring_files": {},
+            "consecutive_spiral_files": [],
+        }
     entries: list[dict[str, Any]] = []
     for line in history_file.read_text(encoding="utf-8", errors="replace").splitlines():
         line = line.strip()
@@ -521,9 +524,16 @@ def summarize_trend(history_file: Path, last_n: int = 10) -> dict[str, Any]:
             continue
     recent = entries[-last_n:]
     if not recent:
-        return {"runs_analyzed": 0, "go_rate_pct": None, "recurring_categories": {}}
+        return {
+            "runs_analyzed": 0,
+            "go_rate_pct": None,
+            "recurring_categories": {},
+            "recurring_files": {},
+            "consecutive_spiral_files": [],
+        }
     go_count = sum(1 for e in recent if e.get("verdict") == "GO")
     cat_run_counts: collections.Counter[str] = collections.Counter()
+    file_run_counts: collections.Counter[str] = collections.Counter()
     for e in recent:
         cats_raw = e.get("blocker_categories") or {}
         if isinstance(cats_raw, dict):
@@ -538,17 +548,36 @@ def summarize_trend(history_file: Path, last_n: int = 10) -> dict[str, Any]:
             cats_in_run = set()
         for cat in cats_in_run:
             cat_run_counts[cat] += 1
+
+        bfiles = e.get("blocker_files") or []
+        if isinstance(bfiles, list):
+            for fp in {str(f).replace("\\", "/") for f in bfiles if isinstance(f, str) and f.strip()}:
+                file_run_counts[fp] += 1
+
     recurring_categories = {
         cat: count
         for cat, count in cat_run_counts.most_common(5)
         if count >= 2
     }
+    recurring_files = {
+        fp: count
+        for fp, count in file_run_counts.most_common(10)
+        if count >= 2
+    }
+    consecutive_spiral_files: list[str] = []
+    if len(recent) >= 2:
+        prev_f = {str(f).replace("\\", "/") for f in (recent[-2].get("blocker_files") or []) if isinstance(f, str) and f.strip()}
+        curr_f = {str(f).replace("\\", "/") for f in (recent[-1].get("blocker_files") or []) if isinstance(f, str) and f.strip()}
+        consecutive_spiral_files = sorted(prev_f & curr_f)
+
     return {
         "runs_analyzed": len(recent),
         "go_count": go_count,
         "no_go_count": len(recent) - go_count,
         "go_rate_pct": round((go_count / len(recent)) * 100.0, 1),
         "recurring_categories": recurring_categories,
+        "recurring_files": recurring_files,
+        "consecutive_spiral_files": consecutive_spiral_files,
     }
 
 
@@ -586,12 +615,22 @@ def cmd_score(args: argparse.Namespace) -> int:
         args.docs_brief,
         args.trivial_fix_reason,
         repo,
+        prev_review_jsons=args.prev_review_json or None,
     )
     if gate_rc == 2:
         print(gate_err, file=sys.stderr)
         return 2
     within_round_cap = gate_rc != 6
     remediation_brief_ok = gate_rc != 7
+
+    receipt_meta: dict[str, Any] | None = None
+    if resolved_brief:
+        prev_paths = [Path(p).resolve() for p in (args.prev_review_json or []) if p and p.strip()]
+        ok_r, receipt_meta, _ = verify_docs_brief_receipt(
+            Path(resolved_brief), prev_paths if prev_paths else None
+        )
+        if not ok_r:
+            receipt_meta = None
 
     guard_data_raw = json.loads(Path(args.guard_json).read_text(encoding="utf-8"))
     guard_data = guard_data_raw if isinstance(guard_data_raw, dict) else {}
@@ -663,6 +702,13 @@ def cmd_score(args: argparse.Namespace) -> int:
     ]
     cat_counter = collections.Counter(
         str(f.get("category", "unknown")) for f in blockers
+    )
+    blocker_files = sorted(
+        {
+            str(f.get("file_path", "")).replace("\\", "/")
+            for f in blockers
+            if isinstance(f.get("file_path"), str) and f.get("file_path", "").strip()
+        }
     )
 
     guard_passed = (
@@ -774,6 +820,8 @@ def cmd_score(args: argparse.Namespace) -> int:
         "require_agent_eval": bool(args.require_agent_eval),
         "agent_eval_patterns": agent_eval_patterns,
         "docs_brief_path": resolved_brief,
+        "docs_brief_verified_batches": (receipt_meta or {}).get("verified_batches"),
+        "docs_brief_transcript_verified": (receipt_meta or {}).get("transcript_verified"),
         "trivial_fix_reason": trivial_reason,
         "gate_error": gate_err or None,
         "schema_errors": schema_errors[:10],
@@ -789,6 +837,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         "waived_in_scope": waived_count,
         "rejected_false_positives": rejected_count,
         "unverified_file_paths": unverified_paths,
+        "blocker_files": blocker_files,
         "blocker_categories": dict(cat_counter),
         "verdict": verdict,
         "human_gate_required": human_gate_required,
@@ -870,6 +919,7 @@ def parse_args() -> argparse.Namespace:
     p_score.add_argument("--agent-eval-multi-turn", choices=["pass", "fail"], default=None)
     p_score.add_argument("--agent-eval-handoff", choices=["pass", "fail"], default=None)
     p_score.add_argument("--docs-brief", default=None)
+    p_score.add_argument("--prev-review-json", action="append", default=[])
     p_score.add_argument("--trivial-fix-reason", default=None)
     p_score.add_argument("--history-dir", default=None)
     p_score.add_argument("--out", default=None)
