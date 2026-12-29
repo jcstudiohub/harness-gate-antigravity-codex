@@ -31,12 +31,17 @@ if _SCRIPT_DIR not in sys.path:
 
 from gate_common import (  # noqa: E402
     HARD_MAX_ROUNDS,
+    LOCK_STATE_LOCKED,
     assert_path_outside_repo,
+    clear_repo_lock,
+    compute_files_sha256,
     compute_repo_slug,
     compute_working_tree_fingerprint,
+    extract_review_findings,
     validate_json_schema,
     validate_remediation_gates,
     verify_docs_brief_receipt,
+    write_repo_lock,
 )
 
 DEFAULT_PROTECTED_PATTERNS = [
@@ -608,6 +613,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    locks_dir = Path(args.locks_dir).resolve() if args.locks_dir else None
     gate_rc, resolved_brief, trivial_reason, gate_err = validate_remediation_gates(
         args.round,
         args.max_rounds,
@@ -616,6 +622,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         args.trivial_fix_reason,
         repo,
         prev_review_jsons=args.prev_review_json or None,
+        allow_unverified_transcript=bool(args.allow_unverified_transcript),
     )
     if gate_rc == 2:
         print(gate_err, file=sys.stderr)
@@ -627,7 +634,10 @@ def cmd_score(args: argparse.Namespace) -> int:
     if resolved_brief:
         prev_paths = [Path(p).resolve() for p in (args.prev_review_json or []) if p and p.strip()]
         ok_r, receipt_meta, _ = verify_docs_brief_receipt(
-            Path(resolved_brief), prev_paths if prev_paths else None
+            Path(resolved_brief),
+            prev_paths if prev_paths else None,
+            require_prev_review=(args.round >= 2),
+            require_transcript_verified=(not bool(args.allow_unverified_transcript)),
         )
         if not ok_r:
             receipt_meta = None
@@ -822,6 +832,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         "docs_brief_path": resolved_brief,
         "docs_brief_verified_batches": (receipt_meta or {}).get("verified_batches"),
         "docs_brief_transcript_verified": (receipt_meta or {}).get("transcript_verified"),
+        "docs_brief_url_grounding_verified": (receipt_meta or {}).get("url_grounding_verified"),
         "trivial_fix_reason": trivial_reason,
         "gate_error": gate_err or None,
         "schema_errors": schema_errors[:10],
@@ -846,10 +857,46 @@ def cmd_score(args: argparse.Namespace) -> int:
     with history_file.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    remediation_lock_state = "UNCHANGED"
+    remediation_lock_path: str | None = None
+    if verdict == "GO":
+        clear_repo_lock(repo, locks_dir)
+        remediation_lock_state = "IDLE"
+    elif verdict == "NO-GO" and schema_valid:
+        if len(blockers) > 0:
+            review_path_resolved = Path(args.review_json).resolve()
+            extracted_blockers = extract_review_findings([review_path_resolved], "blockers")
+            extracted_p2 = extract_review_findings([review_path_resolved], "p2")
+            lock_payload = {
+                "version": "2.0",
+                "repo": str(repo),
+                "repo_slug": slug,
+                "state": LOCK_STATE_LOCKED,
+                "created_at_utc": record["timestamp_utc"],
+                "round": args.round,
+                "mode": mode,
+                "review_json_paths": [str(review_path_resolved)],
+                "review_sha256": compute_files_sha256([review_path_resolved]),
+                "required_blocker_ids": [f["id"] for f in extracted_blockers],
+                "required_p2_ids": [f["id"] for f in extracted_p2],
+                "baseline_working_tree_sha256": current_wt_sha or guard_wt_sha,
+                "docs_brief_path": None,
+                "receipt_path": None,
+                "unlocked_at_utc": None,
+                "unlock_reason": None,
+            }
+            lpath = write_repo_lock(repo, lock_payload, locks_dir)
+            remediation_lock_state = LOCK_STATE_LOCKED
+            remediation_lock_path = str(lpath)
+        else:
+            remediation_lock_state = "NO_LOCK_ZERO_BLOCKERS"
+
     trend = summarize_trend(history_file, last_n=10)
     output = {
         "scorecard": record,
         "history_file": str(history_file),
+        "remediation_lock_state": remediation_lock_state,
+        "remediation_lock_path": remediation_lock_path,
         "trend_last_10": trend,
         "learn_reminder": (
             "1st: add a deterministic Guard test/hook for any P0/P1 blocker; "
@@ -920,8 +967,10 @@ def parse_args() -> argparse.Namespace:
     p_score.add_argument("--agent-eval-handoff", choices=["pass", "fail"], default=None)
     p_score.add_argument("--docs-brief", default=None)
     p_score.add_argument("--prev-review-json", action="append", default=[])
+    p_score.add_argument("--allow-unverified-transcript", action="store_true")
     p_score.add_argument("--trivial-fix-reason", default=None)
     p_score.add_argument("--history-dir", default=None)
+    p_score.add_argument("--locks-dir", default=None)
     p_score.add_argument("--out", default=None)
 
     p_trend = sub.add_parser("trend", help="Show historical scorecard trend for a repo.")
